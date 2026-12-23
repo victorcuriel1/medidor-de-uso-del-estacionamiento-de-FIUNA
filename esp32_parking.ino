@@ -5,9 +5,9 @@
 #include <WiFi.h>
 #include <WiFiUdp.h>
 
-const char* ssid     = "FIUNA";
-const char* password = "fiuna#2024";
-const char* HOST_PC  = "172.16.237.239"; // tu IP privada
+const char* ssid     = ""; //red
+const char* password = ""; //contraseña
+const char* HOST_PC  = ""; // tu IP privada
 const uint16_t HOST_PORT = 8000;
 
 const int TRIG1 = 25;
