@@ -1,120 +1,240 @@
-// ESP32 - 2 x HC-SR04 -> enviar "11" o "12" por UDP solo cuando detectan (flanco 0->1)
-// Sensor 1 -> ID "11": TRIG=25, ECHO=26
-// Sensor 2 -> ID "12": TRIG=12, ECHO=14
-
+#include <Arduino.h>
 #include <WiFi.h>
-#include <WiFiUdp.h>
+#include <WebServer.h>
 
-const char* ssid     = ""; //red
-const char* password = ""; //contraseña
-const char* HOST_PC  = ""; // tu IP privada
-const uint16_t HOST_PORT = 8000;
+// ======================= CONFIG WiFi =======================
+const char* WIFI_SSID = "TU_RED_WIFI";
+const char* WIFI_PASS = "TU_CONTRASENA";
 
-const int TRIG1 = 25;
-const int ECHO1 = 26;
-const char* ID1 = "11";
+// ======================= HTTP =======================
+WebServer server(80);
 
-const int TRIG2 = 12;
-const int ECHO2 = 14;
-const char* ID2 = "12";
+// ======================= SENSORES (solo lugar 1) ==========
+// Sensor 1
+const int TRIG1 = 13;
+const int ECHO1 = 23;
 
-const unsigned long ECHO_TIMEOUT = 30000UL; // µs
-const float DIST_THRESHOLD_CM = 10.0;       // umbral detección
+// Sensor 2
+const int TRIG2 = 14;
+const int ECHO2 = 25;
 
-WiFiUDP udp;
+// Menos que esto (cm) se considera "hay auto"
+const int DIST_THRESHOLD_CM = 40;
 
+// Ocupación del estacionamiento 1
+int ocupacion1 = 0;
+
+// ======================= ESTADOS PARA EL PASO DE AUTOS =====
+enum EstadoPaso {
+  PASO_IDLE,          // Esperando que alguien active un primer sensor
+  PASO_S1_PRIMERO,    // Ya se activó S1 primero, espero S2 (entrada)
+  PASO_S2_PRIMERO,    // Ya se activó S2 primero, espero S1 (salida)
+  PASO_ESPERAR_LIBRE  // Ya conté, espero que ambos sensores se liberen
+};
+
+EstadoPaso estadoPaso = PASO_IDLE;
+unsigned long tInicioPaso = 0;
+
+// Tiempo máximo entre el primer y segundo sensor (ms)
+const unsigned long MAX_INTERVALO_MS = 1500;  // ajustable
+
+// Guardamos el estado anterior de cada sensor (para detectar flancos)
+bool prev_s1_activo = false;
+bool prev_s2_activo = false;
+
+// ======================= FUNCIONES SENSORES =================
+// Timeout reducido a 8000us (~8 ms) para que no bloquee tanto
+long medirDistanciaCm(int trigPin, int echoPin) {
+  digitalWrite(trigPin, LOW);
+  delayMicroseconds(2);
+  digitalWrite(trigPin, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(trigPin, LOW);
+
+  long duracion = pulseIn(echoPin, HIGH, 8000); // antes 25000
+  if (duracion == 0) return 9999;
+
+  long distancia = duracion / 58; // en cm
+  return distancia;
+}
+
+void actualizarLugar1() {
+  // 1) Leer sensores
+  long d1 = medirDistanciaCm(TRIG1, ECHO1);
+  long d2 = medirDistanciaCm(TRIG2, ECHO2);
+
+  bool s1_activo = d1 < DIST_THRESHOLD_CM;
+  bool s2_activo = d2 < DIST_THRESHOLD_CM;
+
+  // 2) Detectar flancos de subida (0 -> 1)
+  bool flanco_s1 = (s1_activo && !prev_s1_activo);
+  bool flanco_s2 = (s2_activo && !prev_s2_activo);
+
+  // Actualizamos estados previos para el próximo ciclo
+  prev_s1_activo = s1_activo;
+  prev_s2_activo = s2_activo;
+
+  unsigned long ahora = millis();
+
+  switch (estadoPaso) {
+
+    case PASO_IDLE:
+      // Esperamos el PRIMER flanco
+      if (flanco_s1 && !s2_activo) {
+        // Empezó por S1 → posible ENTRADA
+        estadoPaso = PASO_S1_PRIMERO;
+        tInicioPaso = ahora;
+        Serial.println("S1 primero → posible ENTRADA");
+      }
+      else if (flanco_s2 && !s1_activo) {
+        // Empezó por S2 → posible SALIDA
+        estadoPaso = PASO_S2_PRIMERO;
+        tInicioPaso = ahora;
+        Serial.println("S2 primero → posible SALIDA");
+      }
+      break;
+
+    case PASO_S1_PRIMERO:
+      // ENTRADA: espero un FLANCO en S2
+      if (flanco_s2) {
+        if (ahora - tInicioPaso <= MAX_INTERVALO_MS) {
+          ocupacion1++;
+          if (ocupacion1 < 0) ocupacion1 = 0;
+          Serial.printf("ENTRA auto. Ocupación = %d\n", ocupacion1);
+          estadoPaso = PASO_ESPERAR_LIBRE;
+        } else {
+          Serial.println("Timeout ENTRADA, reseteando.");
+          estadoPaso = PASO_IDLE;
+        }
+      }
+      else if (ahora - tInicioPaso > MAX_INTERVALO_MS) {
+        // No llegó S2 a tiempo
+        Serial.println("Timeout ENTRADA sin S2 → cancelado.");
+        estadoPaso = PASO_IDLE;
+      }
+      break;
+
+    case PASO_S2_PRIMERO:
+      // SALIDA: espero un FLANCO en S1
+      if (flanco_s1) {
+        if (ahora - tInicioPaso <= MAX_INTERVALO_MS) {
+          ocupacion1--;
+          if (ocupacion1 < 0) ocupacion1 = 0;
+          Serial.printf("SALE auto. Ocupación = %d\n", ocupacion1);
+          estadoPaso = PASO_ESPERAR_LIBRE;
+        } else {
+          Serial.println("Timeout SALIDA, reseteando.");
+          estadoPaso = PASO_IDLE;
+        }
+      }
+      else if (ahora - tInicioPaso > MAX_INTERVALO_MS) {
+        Serial.println("Timeout SALIDA sin S1 → cancelado.");
+        estadoPaso = PASO_IDLE;
+      }
+      break;
+
+    case PASO_ESPERAR_LIBRE:
+      // Ya se contó. Esperamos que ambos sensores se liberen
+      if (!s1_activo && !s2_activo) {
+        estadoPaso = PASO_IDLE;
+        Serial.println("Sensores libres → listo para el próximo auto.");
+      }
+      break;
+  }
+
+  // Debug opcional:
+  /*
+  Serial.print("d1="); Serial.print(d1);
+  Serial.print(" d2="); Serial.print(d2);
+  Serial.print(" | s1="); Serial.print(s1_activo);
+  Serial.print(" s2="); Serial.print(s2_activo);
+  Serial.print(" | estado="); Serial.print(estadoPaso);
+  Serial.print(" | ocup="); Serial.println(ocupacion1);
+  */
+}
+
+// ======================= CORS ===============================
+void addCORS() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.sendHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+  server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+}
+
+void handleOptions() {
+  addCORS();
+  server.send(204);
+}
+
+// ======================= ENDPOINTS HTTP =====================
+// GET /status
+void handleStatus() {
+  addCORS();
+  server.send(200, "application/json", "{\"ok\":true}");
+}
+
+// GET /state → por ahora solo lugar 1
+// Respuesta: {"1":3}
+void handleState() {
+  addCORS();
+  String json = "{";
+  json += "\"1\":" + String(ocupacion1);
+  json += "}";
+  server.send(200, "application/json", json);
+}
+
+// 404
+void handleNotFound() {
+  addCORS();
+  server.send(404, "text/plain", "404");
+}
+
+// ======================= SETUP ==============================
 void setup() {
   Serial.begin(115200);
-  delay(200);
+  delay(400);
+  Serial.println("ESP32 estacionamiento - SOLO LUGAR 1 (flancos)");
 
+  // Configurar pines de sensores
   pinMode(TRIG1, OUTPUT);
   pinMode(ECHO1, INPUT);
-  digitalWrite(TRIG1, LOW);
-
   pinMode(TRIG2, OUTPUT);
   pinMode(ECHO2, INPUT);
+
+  digitalWrite(TRIG1, LOW);
   digitalWrite(TRIG2, LOW);
 
-  Serial.print("Conectando a WiFi ");
-  Serial.println(ssid);
-  WiFi.begin(ssid, password);
-  unsigned long t0 = millis();
+  ocupacion1 = 0;
+  estadoPaso  = PASO_IDLE;
+  prev_s1_activo = false;
+  prev_s2_activo = false;
+
+  // Conexión WiFi
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  Serial.print("Conectando a WiFi");
   while (WiFi.status() != WL_CONNECTED) {
-    delay(200);
+    delay(500);
     Serial.print(".");
-    if (millis() - t0 > 20000) {
-      Serial.println("\nTimeout WiFi - revisa SSID/Password.");
-    }
   }
-  Serial.println("\nWiFi conectado.");
-  Serial.print("ESP IP: ");
+  Serial.println();
+  Serial.print("Conectado. IP: ");
   Serial.println(WiFi.localIP());
 
-  udp.begin(0); // iniciar para enviar
+  // Rutas HTTP
+  server.on("/status", HTTP_GET,      handleStatus);
+  server.on("/status", HTTP_OPTIONS,  handleOptions);
+
+  server.on("/state",  HTTP_GET,      handleState);
+  server.on("/state",  HTTP_OPTIONS,  handleOptions);
+
+  server.onNotFound(handleNotFound);
+
+  server.begin();
+  Serial.println("HTTP server listo en /state y /status");
 }
 
-// Promedia N lecturas en el par trig/echo y devuelve distancia en cm
-float measureDistanceCM(int trigPin, int echoPin, int N = 3) {
-  long sum_us = 0;
-  int valid = 0;
-  for (int i = 0; i < N; ++i) {
-    digitalWrite(trigPin, LOW);
-    delayMicroseconds(2);
-    digitalWrite(trigPin, HIGH);
-    delayMicroseconds(10);
-    digitalWrite(trigPin, LOW);
-
-    unsigned long dur = pulseIn(echoPin, HIGH, ECHO_TIMEOUT);
-    if (dur > 0 && dur < ECHO_TIMEOUT) {
-      sum_us += dur;
-      valid++;
-    }
-    delay(25);
-  }
-  if (valid == 0) return 1e6;
-  float avg_us = (float)sum_us / (float)valid;
-  return avg_us / 58.0;
-}
-
-void sendUDP_str(const char* s) {
-  udp.beginPacket(HOST_PC, HOST_PORT);
-  udp.print(s); // sencillo y compatible
-  udp.endPacket();
-  Serial.print("ENVIADO UDP -> ");
-  Serial.println(s);
-}
-
+// ======================= LOOP ===============================
 void loop() {
-  static int lastState1 = 0; // 0=no detecta, 1=detecta
-  static int lastState2 = 0;
-
-  // medir sensor 1
-  float d1 = measureDistanceCM(TRIG1, ECHO1);
-  int state1 = (d1 <= DIST_THRESHOLD_CM) ? 1 : 0;
-
-  // breve pausa para minimizar interferencias
-  delay(10);
-
-  // medir sensor 2
-  float d2 = measureDistanceCM(TRIG2, ECHO2);
-  int state2 = (d2 <= DIST_THRESHOLD_CM) ? 1 : 0;
-
-  // debug serial (opcional)
-  if (d1 < 1e5) Serial.printf("S1 Dist: %.2f cm -> st=%d\n", d1, state1);
-  else Serial.printf("S1 No eco -> st=%d\n", state1);
-  if (d2 < 1e5) Serial.printf("S2 Dist: %.2f cm -> st=%d\n", d2, state2);
-  else Serial.printf("S2 No eco -> st=%d\n", state2);
-
-  // ENVIAR solo al pasar de 0->1 (flanco ascendente)
-  if (state1 == 1 && lastState1 == 0) {
-    sendUDP_str(ID1); // envía "11"
-  }
-  if (state2 == 1 && lastState2 == 0) {
-    sendUDP_str(ID2); // envía "12"
-  }
-
-  lastState1 = state1;
-  lastState2 = state2;
-
-  delay(150); // ajuste de frecuencia
+  server.handleClient();
+  actualizarLugar1();
 }

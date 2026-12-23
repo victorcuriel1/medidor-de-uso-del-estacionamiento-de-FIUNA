@@ -1,93 +1,81 @@
-# FIUNA PARKING - PROYECTO LPV
+# Medidor de uso del estacionamiento de la FIUNA
 
-**Autores:** Víctor Curiel, Ximena Quenhan, Hernán Espínola, Santiago Elgue  
+> Sistema IoT que mide la ocupación de un estacionamiento y la muestra en una interfaz web.
 
-Sistema de conteo de autos y visualización web para medir la ocupación de distintos estacionamientos de la FIUNA usando un ESP32 y sensores ultrasónicos.
+| Materia o contexto | Año | Equipo | Plataforma |
+|---|---|---|---|
+| Lenguaje de Programación Visual | 2025 | 4 personas | ESP32 |
 
----
+<p align="center">
+  <img src="conexionado.png" alt="Conexionado del ESP32 y los sensores ultrasónicos" width="480">
+</p>
 
-## 1. Descripción general
+## Descripción
 
-El proyecto está pensado para que cualquier persona pueda:
+El sistema detecta el paso de vehículos con dos sensores ultrasónicos ubicados en el acceso y presenta el porcentaje de ocupación en una interfaz web. El orden de activación de los sensores permite distinguir entre entrada y salida.
 
-1. **Medir la ocupación** de uno o varios estacionamientos usando sensores ultrasónicos.
-2. **Publicar el estado en una API HTTP** dentro del ESP32.
-3. **Visualizar la ocupación desde una página web**, con:
-   - Login básico.
-   - Pantalla de selección de lugar.
-   - Pantalla de estadísticas detalladas para cada lugar.
+El prototipo se implementó para un estacionamiento, y la interfaz está preparada para cuatro: Principal, Bozzano, Yuyal y LAR.
 
-Actualmente el código del ESP32 implementa **un lugar de estacionamiento (Lugar 1)** con dos sensores ultrasónicos.  
-La página web está preparada para **4 lugares** (Principal, Bozzano, Yuyal y LAR); los otros tres pueden implementarse agregando más sensores y modificando el código del ESP32.
+## Características principales
 
----
+- Detección de vehículos con sensores HC-SR04 y máquina de estados para distinguir entradas y salidas.
+- Conexión WiFi mediante ESP32.
+- Pantalla de selección con la ocupación de cada estacionamiento.
+- Vista detallada con cantidad de vehículos, estado y barra de capacidad.
+- Registro de accesos en Firebase Realtime Database.
 
-## 2. Estructura del repositorio
+## Arquitectura
 
-- `login.html`  
-  Página de acceso al sistema.  
-  - Usuarios válidos: `victor`, `santi`, `hernan`, `xime`.  
-  - Contraseña para todos: `1234`.  
-  - Guarda el usuario actual en `localStorage` y registra el ingreso en Firebase Realtime Database (nodo `/auth/logins`).
+```mermaid
+flowchart LR
+    S1[Sensor de entrada] --> ESP[ESP32]
+    S2[Sensor de salida] --> ESP
+    ESP -->|API HTTP por WiFi| WEB[Interfaz web]
+    WEB -->|Registro de accesos| FB[Firebase]
+```
 
-- `seleccion.html`  
-  Página principal después del login. Muestra una **grilla con los 4 lugares** de estacionamiento, cada uno con:
-  - Imagen representativa.
-  - Barra de porcentaje de ocupación.
-  - Texto con el porcentaje actual.
+## Tecnologías
 
-  Cada tarjeta lee continuamente el estado desde el ESP32 (endpoint `/state`) y actualiza la barra.
+| Área | Herramientas |
+|---|---|
+| Firmware | C++, Arduino, WiFi |
+| Interfaz web | HTML, CSS, JavaScript |
+| Base de datos | Firebase Realtime Database |
+| Hardware | ESP32, sensores ultrasónicos HC-SR04 |
 
-- `principal.html`  
-  Página de **estadísticas detalladas de un lugar** (se abre con el parámetro `?slot=N`, donde `N` va de 1 a 4).  
-  Muestra:
-  - Nombre del lugar.
-  - Cantidad de autos detectados.
-  - Estado (“Vacío” u “Ocupado (N)”).
-  - Barra con el uso del estacionamiento (`contador / capacidad máxima`).
+## Estructura del repositorio
 
-- `imagenes/`  
-  Carpeta con las imágenes usadas en `seleccion.html`:
-  - `principal.png`
-  - `bozzano.png`
-  - `yuyal.png`
-  - `lar.png`
+```text
+medidor-de-uso-del-estacionamiento-de-FIUNA/
+├── esp32_parking.ino       Conteo de vehículos y servidor HTTP
+├── login.html              Acceso al sistema
+├── seleccion.html          Ocupación de los estacionamientos
+├── principal.html          Detalle de un estacionamiento
+├── conexionado.png
+└── imagenes/
+```
 
-- `esp32_parking.ino/` 
-  Contiene:
-  - Conexión WiFi.
-  - Lectura de los sensores ultrasónicos.
-  - Lógica de entrada/salida de vehículos.
-  - Servidor HTTP embebido con los endpoints `/status` y `/state`.
+## Puesta en marcha
 
----
+1. Completar `WIFI_SSID` y `WIFI_PASS` en `esp32_parking.ino`, y cargarlo al ESP32.
+2. Copiar la IP que muestra el monitor serie a `ESP32_HOST` en `seleccion.html` y `principal.html`.
+3. Abrir `login.html` en el navegador.
 
-## 3. Requisitos
+La interfaz consulta la ocupación por HTTP en el endpoint `/state`, con respuestas en formato JSON como `{"1": 3}`.
 
-### Hardware
+## Resultados
 
-- 1 × **ESP32** (módulo tipo DevKit).
-- 2 × **sensores ultrasónicos HC-SR04** por lugar de estacionamiento.  
-  En el ejemplo se usa **solo un lugar** → 2 sensores.
-- Fuente de **5 V** capaz de alimentar todos los sensores.
-- Cables dupont y protoboard / PCB.
+Prototipo funcional para un estacionamiento, con conteo de entradas y salidas y visualización web de la ocupación.
 
-> Para 4 lugares se necesitarían 8 sensores (2 por cada lugar).
+## Autores
 
-### Software
+- Victor Gabriel Curiel Gonzalez
+- Ximena Lujan Quenhan Riveros
+- Hernan Gabriel Espinola Fleitas
+- Santiago Elgue
 
-- Arduino IDE o PlatformIO para cargar el código al ESP32.
-- Navegador web moderno (Chrome, Edge, Firefox).
-- (Opcional) Proyecto de Firebase Realtime Database para registrar los logins.
+Ingeniería Mecatrónica, Facultad de Ingeniería, Universidad Nacional de Asunción (FIUNA).
 
----
+## Licencia
 
-## 4. Puesta en marcha rápida
-
-1. **Configurar WiFi en el ESP32**
-
-   En el archivo `.ino`:
-
-   ```cpp
-   const char* WIFI_SSID = "FIUNA";
-   const char* WIFI_PASS = "fiuna#2024";
+Distribuido bajo la licencia [MIT](LICENSE).
